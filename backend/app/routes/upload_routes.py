@@ -148,13 +148,17 @@ async def get_dashboard_stats(current_user: dict = Depends(get_current_user)):
         overview_chart_data = []
         model_performance_data = []
 
-    # Fetch recent activity from MongoDB for user
+    # Fetch recent activity from MongoDB for user (filter before limiting)
+    activity_filter = {
+        "$or": [
+            {"user_id": ObjectId(user_id)},
+            {"user_id": None},
+            {"user_id": {"$exists": False}},
+        ]
+    }
     activity_log = []
-    cursor = activity_collection.find().sort("timestamp", -1).limit(8)
+    cursor = activity_collection.find(activity_filter).sort("timestamp", -1).limit(8)
     async for doc in cursor:
-        # Only show activities that belong to the user or have no user_id (system activities)
-        if "user_id" in doc and doc["user_id"] and doc["user_id"] != ObjectId(current_user["_id"]):
-            continue
         doc["_id"] = str(doc["_id"])
         if "user_id" in doc and doc["user_id"] is not None:
             doc["user_id"] = str(doc["user_id"])
