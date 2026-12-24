@@ -233,13 +233,36 @@ async def get_saved_datasets(current_user: dict = Depends(get_current_user)):
 
     return {"datasets": enriched}
 
+def _clean_nan(obj: Any) -> Any:
+    """Recursively replace NaN floats with None for JSON serialization."""
+    import math
+    if isinstance(obj, float) and math.isnan(obj):
+        return None
+    if isinstance(obj, dict):
+        return {k: _clean_nan(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_clean_nan(v) for v in obj]
+    return obj
+
+
+async def _get_owned_dataset(collection, dataset_id: str, user_id: str) -> dict:
+    """Fetch a dataset by ID and strictly enforce user ownership."""
+    if not ObjectId.is_valid(dataset_id):
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    doc = await collection.find_one({"_id": ObjectId(dataset_id)})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    if doc.get("user_id") != ObjectId(user_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+    return doc
+
+
 @router.post("/{dataset_id}/lock")
 async def lock_dataset(dataset_id: str, current_user: dict = Depends(get_current_user)):
     """Lock a dataset to prevent modifications."""
-    if not ObjectId.is_valid(dataset_id):
-        raise HTTPException(status_code=404, detail="Dataset not found")
     collection = get_datasets_collection()
     try:
+        await _get_owned_dataset(collection, dataset_id, current_user["_id"])
         result = await collection.update_one(
             {"_id": ObjectId(dataset_id), "user_id": ObjectId(current_user["_id"])},
             {"$set": {"status": "locked", "updated_at": datetime.utcnow().isoformat()}}
@@ -248,16 +271,18 @@ async def lock_dataset(dataset_id: str, current_user: dict = Depends(get_current
             raise HTTPException(status_code=404, detail="Dataset not found or access denied")
         await log_activity("Dataset Locked", f"Dataset {dataset_id} locked", "bg-orange-500", current_user["_id"])
         return {"message": "Dataset locked successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
 
 @router.post("/{dataset_id}/unlock")
 async def unlock_dataset(dataset_id: str, current_user: dict = Depends(get_current_user)):
     """Unlock a dataset to allow modifications."""
-    if not ObjectId.is_valid(dataset_id):
-        raise HTTPException(status_code=404, detail="Dataset not found")
     collection = get_datasets_collection()
     try:
+        await _get_owned_dataset(collection, dataset_id, current_user["_id"])
         result = await collection.update_one(
             {"_id": ObjectId(dataset_id), "user_id": ObjectId(current_user["_id"])},
             {"$set": {"status": "unlocked", "updated_at": datetime.utcnow().isoformat()}}
@@ -266,89 +291,60 @@ async def unlock_dataset(dataset_id: str, current_user: dict = Depends(get_curre
             raise HTTPException(status_code=404, detail="Dataset not found or access denied")
         await log_activity("Dataset Unlocked", f"Dataset {dataset_id} unlocked", "bg-green-500", current_user["_id"])
         return {"message": "Dataset unlocked successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
 
 @router.get("/{dataset_id}")
 async def get_dataset(dataset_id: str, current_user: dict = Depends(get_current_user)):
     """Get a specific saved dataset by ID."""
-    if not ObjectId.is_valid(dataset_id):
-        raise HTTPException(status_code=404, detail="Dataset not found")
     collection = get_datasets_collection()
     try:
-        doc = await collection.find_one({"_id": ObjectId(dataset_id)})
-        if not doc:
-            raise HTTPException(status_code=404, detail="Dataset not found")
-        # Check ownership
-        if doc.get("user_id") and doc["user_id"] != ObjectId(current_user["_id"]):
-            raise HTTPException(status_code=403, detail="Access denied")
+        doc = await _get_owned_dataset(collection, dataset_id, current_user["_id"])
         doc["_id"] = str(doc["_id"])
-        if "user_id" in doc and doc["user_id"] is not None:
-            doc["user_id"] = str(doc["user_id"])
-        import math
-        def clean_nan(obj):
-            if isinstance(obj, float) and math.isnan(obj):
-                return None
-            elif isinstance(obj, dict):
-                return {k: clean_nan(v) for k, v in obj.items()}
-            elif isinstance(obj, list):
-                return [clean_nan(v) for v in obj]
-            return obj
-        return clean_nan(doc)
+        doc["user_id"] = str(doc["user_id"])
+        return _clean_nan(doc)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
 
 @router.delete("/{dataset_id}")
 async def delete_dataset(dataset_id: str, current_user: dict = Depends(get_current_user)):
     """Deletes a dataset from MongoDB by its ObjectId."""
-    if not ObjectId.is_valid(dataset_id):
-        raise HTTPException(status_code=404, detail="Dataset not found")
     collection = get_datasets_collection()
     try:
-        # Check ownership first
-        existing = await collection.find_one({"_id": ObjectId(dataset_id)})
-        if not existing:
-            raise HTTPException(status_code=404, detail="Dataset not found")
-        if existing.get("user_id") and existing["user_id"] != ObjectId(current_user["_id"]):
-            raise HTTPException(status_code=403, detail="Access denied")
-        result = await collection.delete_one({"_id": ObjectId(dataset_id)})
+        await _get_owned_dataset(collection, dataset_id, current_user["_id"])
+        result = await collection.delete_one(
+            {"_id": ObjectId(dataset_id), "user_id": ObjectId(current_user["_id"])}
+        )
         if result.deleted_count == 0:
             raise HTTPException(status_code=404, detail="Dataset not found")
         await log_activity("Dataset Deleted", f"Deleted dataset with ID {dataset_id}", "bg-red-500", current_user["_id"])
         return {"message": "Dataset deleted successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
 
 @router.get("/saved/{dataset_id}")
 async def get_saved_dataset(dataset_id: str, current_user: dict = Depends(get_current_user)):
     """Get a specific saved dataset by ID."""
     collection = get_datasets_collection()
     try:
-        doc = await collection.find_one({"_id": ObjectId(dataset_id)})
-        if not doc:
-            raise HTTPException(status_code=404, detail="Dataset not found")
-        
-        # Check ownership
-        if doc.get("user_id") and doc["user_id"] != ObjectId(current_user["_id"]):
-            raise HTTPException(status_code=403, detail="Access denied")
-        
+        doc = await _get_owned_dataset(collection, dataset_id, current_user["_id"])
         doc["_id"] = str(doc["_id"])
-        if "user_id" in doc and doc["user_id"] is not None:
-            doc["user_id"] = str(doc["user_id"])
-            
-        import math
-        def clean_nan(obj):
-            if isinstance(obj, float) and math.isnan(obj):
-                return None
-            elif isinstance(obj, dict):
-                return {k: clean_nan(v) for k, v in obj.items()}
-            elif isinstance(obj, list):
-                return [clean_nan(v) for v in obj]
-            return obj
-            
-        return clean_nan(doc)
+        doc["user_id"] = str(doc["user_id"])
+        return _clean_nan(doc)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
 
 @router.delete("/saved/{dataset_id}")
 async def delete_saved_dataset(dataset_id: str, current_user: dict = Depends(get_current_user)):
@@ -357,20 +353,18 @@ async def delete_saved_dataset(dataset_id: str, current_user: dict = Depends(get
     try:
         if dataset_id == 'default_fallback':
             return {"message": "Cannot delete default dataset."}
-        
-        # Check ownership first
-        existing = await collection.find_one({"_id": ObjectId(dataset_id)})
-        if not existing:
-            raise HTTPException(status_code=404, detail="Dataset not found")
-        if existing.get("user_id") and existing["user_id"] != ObjectId(current_user["_id"]):
-            raise HTTPException(status_code=403, detail="Access denied")
-        
-        result = await collection.delete_one({"_id": ObjectId(dataset_id)})
+
+        await _get_owned_dataset(collection, dataset_id, current_user["_id"])
+        result = await collection.delete_one(
+            {"_id": ObjectId(dataset_id), "user_id": ObjectId(current_user["_id"])}
+        )
         if result.deleted_count == 0:
             raise HTTPException(status_code=404, detail="Dataset not found")
-            
+
         await log_activity("Dataset Deleted", f"Deleted dataset with ID {dataset_id}", "bg-red-500", current_user["_id"])
         return {"message": "Dataset deleted successfully"}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
