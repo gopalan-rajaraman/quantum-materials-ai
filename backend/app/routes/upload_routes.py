@@ -591,44 +591,52 @@ async def confirm_import(
         raise HTTPException(status_code=500, detail=str(e))
 
 async def run_gp_training_async(df, user_id, optimization_variables, initial_training_size, dataset_id):
-    """Background task to train GP and update dataset."""
+    """Background task to train an isolated GP optimizer and update dataset."""
     try:
         from app.database.mongodb_config import get_datasets_collection
+        from app.ml_models.thermal_cvd import ThermalCVDOptimizer
         datasets_collection = get_datasets_collection()
 
         search_space = []
         variable_ranges = {}
+        updated_at = datetime.utcnow().isoformat()
 
-        if cvd_routes.optimizer_instance is not None:
-            cvd_routes.optimizer_instance.encoder.set_variables(optimization_variables)
-            # Drop NaN rows in required num columns for training
-            num_cols = optimization_variables + ['PL_FWHM']
-            for col in num_cols:
-                if col in df.columns:
-                    df[col] = pd.to_numeric(df[col], errors='coerce')
-            train_df = df.dropna(subset=['PL_FWHM']).reset_index(drop=True)
-            
-            if len(train_df) > 0:
-                cvd_routes.optimizer_instance.load_training_data(train_df)
+        opt = ThermalCVDOptimizer()
+        opt.encoder.set_variables(optimization_variables)
+        # Drop NaN rows in required num columns for training
+        num_cols = optimization_variables + ['PL_FWHM']
+        for col in num_cols:
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors='coerce')
+        train_df = df.dropna(subset=['PL_FWHM']).reset_index(drop=True)
+
+        if len(train_df) > 0:
+            def _train_isolated_model():
+                opt.load_training_data(train_df)
                 if initial_training_size is not None:
-                    cvd_routes.optimizer_instance._training_info['initial_samples'] = min(initial_training_size, len(train_df))
-                
-                cvd_routes.optimizer_instance.generate_search_space(n_points=5000)
-                cvd_routes.optimizer_instance.train_gp()
-                cvd_routes.set_optimizer(user_id, cvd_routes.optimizer_instance)
-                best_fwhm = float(cvd_routes.optimizer_instance.y_train.min())
-                await log_activity("GP Model Retrained", f"Best FWHM: {best_fwhm:.2f} meV", "bg-cyan-500", user_id)
+                    opt._training_info['initial_samples'] = min(initial_training_size, len(train_df))
+                opt.generate_search_space(n_points=5000)
+                opt.train_gp()
 
-                # Generate search space for frontend
-                opt = cvd_routes.optimizer_instance
-                if getattr(opt, '_fitted', False) and getattr(opt, 'X_search', None) is not None:
-                    X_raw = opt.encoder.scaler_X.inverse_transform(opt.X_search)
-                    var_names = opt.encoder.VARIABLES
-                    for row in X_raw:
-                        search_space.append({var_names[i]: float(row[i]) for i in range(len(var_names))})
-                    for var in var_names:
-                        v_min, v_max = opt.encoder.VARIABLE_RANGES[var]
-                        variable_ranges[var] = [float(v_min), float(v_max)]
+            await asyncio.to_thread(_train_isolated_model)
+
+            cvd_routes.optimizer_cache[str(dataset_id)] = {
+                "optimizer": opt,
+                "updated_at": updated_at,
+            }
+            cvd_routes.set_optimizer(user_id, opt)
+            best_fwhm = float(opt.y_train.min())
+            await log_activity("GP Model Retrained", f"Best FWHM: {best_fwhm:.2f} meV", "bg-cyan-500", user_id)
+
+            # Generate search space for frontend
+            if getattr(opt, '_fitted', False) and getattr(opt, 'X_search', None) is not None:
+                X_raw = opt.encoder.scaler_X.inverse_transform(opt.X_search)
+                var_names = opt.encoder.VARIABLES
+                for row in X_raw:
+                    search_space.append({var_names[i]: float(row[i]) for i in range(len(var_names))})
+                for var in var_names:
+                    v_min, v_max = opt.encoder.VARIABLE_RANGES[var]
+                    variable_ranges[var] = [float(v_min), float(v_max)]
 
         # Update MongoDB with ready status and payload
         await datasets_collection.update_one(
@@ -636,13 +644,13 @@ async def run_gp_training_async(df, user_id, optimization_variables, initial_tra
             {"$set": {
                 "training_status": "ready",
                 "search_space": search_space,
-                "variable_ranges": variable_ranges
+                "variable_ranges": variable_ranges,
+                "updated_at": updated_at,
             }}
         )
 
     except Exception as e:
-        logger.info(f"Async GP Training Error: {e}")
-        # In a real app we might want to set training_status: "error" here
+        logger.exception(f"Async GP Training Error: {e}")
 
 
 
@@ -695,10 +703,12 @@ async def upload_json_data(payload: SpreadsheetData, current_user: dict = Depend
         if 'PL_FWHM' in df.columns:
             df = df.dropna(subset=['PL_FWHM']).reset_index(drop=True)
 
+        now_iso = datetime.utcnow().isoformat()
         dataset_record = {
             "name": payload.name if payload.name else f"Manual_Data_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
             "date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "created_at": datetime.utcnow().isoformat(),
+            "created_at": now_iso,
+            "updated_at": now_iso,
             "rows": f"{len(df):,} Thermal CVD rows",
             "dataset_id": dataset_id,
             "experiment_id_range": f"{dataset_id}_EXP_001 to {dataset_id}_EXP_{total_rows:03d}",
@@ -714,15 +724,29 @@ async def upload_json_data(payload: SpreadsheetData, current_user: dict = Depend
             {"$set": {"active_dataset_id": insert_result.inserted_id}}
         )
 
-        if cvd_routes.optimizer_instance is not None:
-            cvd_routes.optimizer_instance.load_training_data(df)
-            cvd_routes.optimizer_instance.generate_search_space(n_points=5000)
-            cvd_routes.optimizer_instance.train_gp()
-            best_fwhm = float(cvd_routes.optimizer_instance.y_train.min())
-            # Store optimizer for this specific user
-            cvd_routes.set_optimizer(current_user["_id"], cvd_routes.optimizer_instance)
-            await log_activity("Manual Data Submitted", f"{len(df)} Thermal CVD rows ingested", "bg-purple-500", current_user["_id"])
-            await log_activity("GP Model Retrained", f"Best FWHM: {best_fwhm:.2f} meV", "bg-cyan-500", current_user["_id"])
+        from app.ml_models.thermal_cvd import ThermalCVDOptimizer
+        opt = ThermalCVDOptimizer()
+
+        def _train_json_model():
+            opt.load_training_data(df)
+            opt.generate_search_space(n_points=5000)
+            opt.train_gp()
+
+        await asyncio.to_thread(_train_json_model)
+        await datasets_collection.update_one(
+            {"_id": insert_result.inserted_id},
+            {"$set": {"optimization_variables": opt.encoder.VARIABLES}},
+        )
+
+        best_fwhm = float(opt.y_train.min())
+        cvd_routes.optimizer_cache[str(insert_result.inserted_id)] = {
+            "optimizer": opt,
+            "updated_at": now_iso,
+        }
+        # Store optimizer for this specific user
+        cvd_routes.set_optimizer(current_user["_id"], opt)
+        await log_activity("Manual Data Submitted", f"{len(df)} Thermal CVD rows ingested", "bg-purple-500", current_user["_id"])
+        await log_activity("GP Model Retrained", f"Best FWHM: {best_fwhm:.2f} meV", "bg-cyan-500", current_user["_id"])
 
         return {
             "total_rows_aggregated": len(df),
