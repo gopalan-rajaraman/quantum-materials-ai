@@ -262,21 +262,14 @@ def init_thermal_cvd_model(data_file: Optional[str] = None):
     try:
         optimizer_instance = ThermalCVDOptimizer()
 
-        # Load default training data
+        # Load default training data using portable relative paths
         if data_file is None:
-            # Search known absolute paths first, then relative paths as fallback
+            backend_dir = Path(__file__).resolve().parents[2]
+            repo_root = Path(__file__).resolve().parents[3]
             known_paths = [
-                Path(r'C:\Users\Khushboo\OneDrive\Desktop\quantam-ai\WS2_ThermalCVD_BlankCells_17points.xlsx'),
-                Path(r'C:\Users\Khushboo\OneDrive\Desktop\AI-Material-Optimization\labelled.xlsx'),
-                Path(r'C:\Users\Khushboo\OneDrive\Desktop\AI-Material-Optimization\thermal_cvd_rows.xlsx'),
-            ]
-            # Also try relative to the workspace root
-            workspace_root = Path(__file__).parent.parent.parent.parent.parent
-            known_paths += [
-                workspace_root / 'WS2_ThermalCVD_BlankCells_17points.xlsx',
-                workspace_root / 'labelled.xlsx',
-                workspace_root / 'thermal_cvd_rows.xlsx',
-                Path(__file__).parent.parent.parent.parent / 'labelled.xlsx',
+                repo_root / 'WS2_ThermalCVD_BlankCells_17points.xlsx',
+                backend_dir / 'WS2_ThermalCVD_BlankCells_17points.xlsx',
+                Path.cwd() / 'WS2_ThermalCVD_BlankCells_17points.xlsx',
             ]
             for p in known_paths:
                 if p.exists():
@@ -974,10 +967,11 @@ async def get_timeline(current_user: dict = Depends(get_current_user)):
 
 
 @router.post("/reload")
-async def reload_model():
+async def reload_model(current_user: dict = Depends(get_current_user)):
     """Reload the default (server-startup) model from training data."""
     try:
-        init_thermal_cvd_model()
+        import asyncio
+        await asyncio.to_thread(init_thermal_cvd_model)
         return {'message': 'Model reloaded successfully'}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
