@@ -3,9 +3,11 @@ User authentication and management routes.
 """
  
 import hashlib
+import hmac
 import logging
 import os
 import re
+import bcrypt
 from app.config import settings
 import secrets
 from datetime import datetime, timedelta
@@ -75,8 +77,35 @@ async def _find_user_by_email(collection, email: str):
 
 
 def hash_password(password: str) -> str:
-    """Hash password using SHA-256."""
-    return hashlib.sha256(password.encode()).hexdigest()
+    """Hash password using salted bcrypt."""
+    password_bytes = password.encode("utf-8")
+    if len(password_bytes) > 72:
+        raise HTTPException(status_code=400, detail="Password must be at most 72 bytes")
+    return bcrypt.hashpw(password_bytes, bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_password(plain_password: str, stored_hash: str) -> tuple[bool, bool]:
+    """Verify a password against bcrypt or legacy SHA-256.
+
+    Returns (is_valid, needs_upgrade) where needs_upgrade is True for legacy SHA-256 hashes.
+    """
+    if not stored_hash:
+        return False, False
+
+    if stored_hash.startswith(("$2a$", "$2b$", "$2y$")):
+        password_bytes = plain_password.encode("utf-8")
+        if len(password_bytes) > 72:
+            return False, False
+        try:
+            return bcrypt.checkpw(password_bytes, stored_hash.encode("utf-8")), False
+        except ValueError:
+            return False, False
+
+    # Legacy unsalted SHA-256 hash — verify and signal upgrade to bcrypt
+    legacy_hash = hashlib.sha256(plain_password.encode()).hexdigest()
+    if hmac.compare_digest(stored_hash, legacy_hash):
+        return True, True
+    return False, False
  
  
 def serialize_user(user: dict) -> dict:
@@ -347,8 +376,21 @@ async def login_user(login_data: UserLogin, request: Request, response: Response
             )
         raise HTTPException(status_code=401, detail="Invalid credentials")
     
-    if stored_hash != hash_password(login_data.password):
+    is_valid, needs_upgrade = verify_password(login_data.password, stored_hash)
+    if not is_valid:
         raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    if needs_upgrade:
+        try:
+            upgraded_hash = hash_password(login_data.password)
+            await collection.update_one(
+                {"_id": user["_id"]},
+                {"$set": {"password_hash": upgraded_hash}},
+            )
+            user["password_hash"] = upgraded_hash
+        except HTTPException:
+            # Skip automatic upgrade if legacy password exceeds bcrypt's 72-byte limit
+            pass
         
     ip_address = request.headers.get("X-Forwarded-For", request.client.host if request.client else "Unknown").split(",")[0].strip()
     user_agent_str = request.headers.get("User-Agent", "Unknown")
