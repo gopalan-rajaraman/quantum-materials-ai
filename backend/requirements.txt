@@ -6,17 +6,13 @@ numpy
 scikit-learn
 scipy
 openpyxl
-matplotlib
-seaborn
 pymongo
 motor
 python-dotenv
 python-jose[cryptography]
-passlib[bcrypt]
 bcrypt
 email-validator
 aiosmtplib
-jinja2
 google-auth
 requests
 user-agents

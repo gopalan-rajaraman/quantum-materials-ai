@@ -1,285 +1,242 @@
-# ⚛️ Quantum Materials AI: Bayesian Optimization for WS₂ CVD
+# Quantum Materials AI — Thermal CVD Bayesian Optimization
 
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![React](https://img.shields.io/badge/Frontend-React-61DAFB?style=flat-square&logo=react&logoColor=black)](https://reactjs.org/)
+[![React](https://img.shields.io/badge/Frontend-React_18-61DAFB?style=flat-square&logo=react&logoColor=black)](https://reactjs.org/)
 [![Vite](https://img.shields.io/badge/Build-Vite-646CFF?style=flat-square&logo=vite&logoColor=white)](https://vitejs.dev/)
 [![TailwindCSS](https://img.shields.io/badge/Styling-TailwindCSS-38B2AC?style=flat-square&logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
 [![MongoDB](https://img.shields.io/badge/Database-MongoDB-47A248?style=flat-square&logo=mongodb&logoColor=white)](https://www.mongodb.com/)
 [![Scikit-Learn](https://img.shields.io/badge/ML-Scikit--Learn-F7931E?style=flat-square&logo=scikit-learn&logoColor=white)](https://scikit-learn.org/)
 
-An advanced machine learning-driven platform designed to accelerate the discovery and synthesis of 2D quantum materials, specifically optimized for **Tungsten Disulfide (WS₂)** grown via **Chemical Vapor Deposition (CVD)**. 
-
-By replacing manual, trial-and-error recipe tuning with **Bayesian Optimization (BO)**, this application guides researchers to the optimal synthesis conditions needed to achieve maximum crystal quality—minimizing photoluminescence Full-Width at Half-Maximum (**PL FWHM**).
+A full-stack active-learning platform for optimizing **Chemical Vapor Deposition (CVD)** synthesis of 2D quantum materials (such as $\text{WS}_2$ and $\text{MoS}_2$). It uses **Gaussian Process (GP)** surrogate modeling and **Expected Improvement (EI)** Bayesian Optimization to recommend next synthesis parameters that minimize photoluminescence Full-Width at Half-Maximum (**PL FWHM**, in meV).
 
 ---
 
-## 📖 Table of Contents
-1. [Overview & Scientific Rationale](#-overview--scientific-rationale)
-2. [Key Features](#-key-features)
-3. [System Architecture](#-system-architecture)
-4. [Mathematical Formulation](#-mathematical-formulation)
-5. [Folder Structure](#-folder-structure)
-6. [Technology Stack](#-technology-stack)
-7. [Active Learning Workflow](#-active-learning-workflow)
-8. [API Documentation](#-api-documentation)
-9. [Installation & Setup](#-installation--setup)
-10. [Verification & Testing](#-verification--testing)
+## Table of Contents
+
+1. [Key Features](#key-features)
+2. [How the Optimization Loop Works](#how-the-optimization-loop-works)
+3. [Project Structure](#project-structure)
+4. [Tech Stack](#tech-stack)
+5. [Prerequisites](#prerequisites)
+6. [Local Setup & Running](#local-setup--running)
+7. [Environment Variables](#environment-variables)
+8. [API Overview](#api-overview)
+9. [Docker](#docker)
+10. [Testing](#testing)
 
 ---
 
-## 🔬 Overview & Scientific Rationale
+## Key Features
 
-In the synthesis of 2D transition metal dichalcogenides (TMDs) like WS₂:
-* **The Problem:** The parameter space of Chemical Vapor Deposition (CVD) is massive and highly non-linear, involving temperature profiles, precursor types, gas flow rates, and chamber pressures. Optimizing these recipes manually is slow, expensive, and resource-intensive.
-* **The Solution:** We train a **Gaussian Process (GP)** surrogate model on historical experiment logs. The GP models the relationship between synthesis inputs (8 categorical constants, 4 continuous variables) and the crystal quality.
-* **The Metric:** We target **PL FWHM** (meV) as our optimization objective. Lower values indicate fewer structural defects, higher crystallinity, and superior electronic/optical quality.
-* **The Acquisition Engine:** We use **Expected Improvement (EI)** as our acquisition function. It balances *exploitation* (exploring regions with predicted high quality) and *exploration* (exploring regions with high model uncertainty) to suggest the next best 5 experimental recipes.
-
----
-
-## ✨ Key Features
-
-* **Drag-and-Drop Excel Ingestion:** Instant upload and preprocessing of CVD experimental datasets (validated against mandatory columns).
-* **Automated Categorical Encoding:** Handles mapping of categorical configurations (Precursors, Substrates, Carrier Gas, etc.) to numerical representation.
-* **Gaussian Process Surrogate Model:** A robust GP using a Matérn 5/2 kernel with automatic scaling and noise adjustment to predict performance and uncertainty bounds.
-* **Interactive 1D Slices & GP Visualizations:** Plots predicted mean and $\pm 2\sigma$ confidence bands alongside actual observations for GTE, GTI, FRA, and Pressure.
-* **Expected Improvement Acquisition Plotter:** Shaded acquisition landscapes showing peak locations representing proposed experimental targets.
-* **Smart Suggestion Engine:** Highlights the top 5 predicted recipe configurations ranked by Expected Improvement with normalized progress bars.
-* **Active Learning Loop Tracker:** Tracks historical convergence showing how PL FWHM decreases and model confidence grows over iterations.
-* **Excel Data Exporter:** One-click download of all data sheets, encoding maps, next suggestions, and convergence history.
+- **Two-Step Spreadsheet Ingestion:** Upload `.xlsx`, `.xls`, or `.csv` files (`/api/datasets/upload/parse`), preview and map columns to process variables/constants, save reusable import templates, and confirm import (`/api/datasets/upload/confirm`) with asynchronous GP training.
+- **Per-Dataset Bayesian Optimization:** Each uploaded dataset trains an isolated `ThermalCVDOptimizer` combining categorical label encoding, numeric variable scaling, Latin Hypercube candidate sampling (5,000 points), a Matérn/WhiteKernel Gaussian Process surrogate, and Expected Improvement acquisition.
+- **Interactive Visualizations:**
+  - Dashboard metrics, dataset overview, and per-user activity log.
+  - 1D sequential GP mean + confidence bands and Expected Improvement landscape (`Plotly`).
+  - 2D response surface explorer (`/thermal-cvd/surface-data`).
+  - Printable/PDF optimization reports and Excel exports (`ExcelJS` / `jsPDF`).
+- **Authentication & Sessions:** Cookie-based JWT access + refresh tokens (`qm_access`, `qm_refresh`), `bcrypt` password hashing, Google OAuth login, email verification/password reset via SMTP, and per-device session management.
 
 ---
 
-## 🏗️ System Architecture
+## How the Optimization Loop Works
 
-The application is split into a lightweight **FastAPI backend** handling ML orchestration and MongoDB integrations, and a reactive **React frontend** built on Vite and Tailwind CSS.
-
-### System Diagram
-
-```mermaid
-graph TD
-    A[Excel Data Upload] -->|POST /thermal-cvd/train| B(FastAPI Backend)
-    B -->|Preprocess & Encode| C[Data Encoder]
-    C -->|Scaled Features| D[Gaussian Process Model]
-    D -->|Predictive Mean & Variance| E[Expected Improvement BO Engine]
-    E -->|Select Top Candidate Recipes| F[Suggestion Engine]
-    F -->|API Response| G[React Dashboard]
-    G -->|Interactive UI Slices| H[Plotly/Recharts Visualizers]
-    G -->|Lab Growth Run| I[Researcher Lab Run]
-    I -->|Record PL FWHM| J[Add New Experiment Form]
-    J -->|POST /thermal-cvd/add-experiments| B
-```
+1. **Upload & Map Columns:** Upload historical synthesis runs with 4 selected optimization variables (e.g., `GTE`, `GTI`, `FRA`, `Pressure`), categorical/numerical constants, and the target (`PL_FWHM`).
+2. **Train Surrogate Model:** `ThermalCVDEncoder` encodes categorical constants and scales features; `ThermalCVDGPModel` fits a Gaussian Process Regressor on standardized targets.
+3. **Generate Search Space & Suggest:** `ThermalCVDOptimizer` samples 5,000 candidate recipes inside observed variable bounds (with a 2% margin) using Latin Hypercube Sampling and ranks candidates by Expected Improvement.
+4. **Iterate:** Researchers run suggested conditions in the lab (or simulate a run via `/thermal-cvd/simulate-run`), log measured `PL_FWHM` via `/thermal-cvd/submit-experiment`, and retrain the GP for the next iteration.
 
 ---
 
-## 🧮 Mathematical Formulation
+## Project Structure
 
-**Expected Improvement:**
-
-$$ EI(x) = \mathbb{E}[\max(f_{best} - f(x), 0)] $$
-
-**Gaussian Process:**
-
-$$ f(x) \sim \mathcal{GP}(m(x), k(x, x')) $$
-
-**Short Explanation:**
-The Gaussian Process (GP) acts as a surrogate model to predict the synthesis quality (PL FWHM) across the parameter space, providing both a predictive mean $m(x)$ and an uncertainty (covariance) measure $k(x, x')$. The Expected Improvement (EI) acquisition function leverages these GP predictions to evaluate candidate experiments. It mathematically balances *exploitation* (evaluating regions where the predicted value is lower than our current best $f_{best}$) and *exploration* (evaluating regions of high uncertainty), systematically guiding the discovery of optimal CVD growth recipes.
-
----
-
-## 📁 Folder Structure
-
-```
+```text
 quantum-materials-ai/
 ├── backend/
 │   ├── app/
-│   │   ├── acquisition_functions/     # BO Acquisition Functions
-│   │   │   ├── expected_improvement.py
-│   │   │   └── upper_confidence_bound.py
-│   │   ├── database/                  # MongoDB and Configurations
-│   │   │   ├── database_manager.py
-│   │   │   ├── firebase_config.py
-│   │   │   ├── mongodb_config.py      # Async Motor client config
-│   │   │   ├── mongodb_models.py      # User and application models
-│   │   │   └── thermal_cvd_models.py  # CVD schemas and dataclasses
-│   │   ├── ml_models/                 # Machine Learning Models
-│   │   │   ├── gaussian_process/
-│   │   │   │   └── gp_model.py
-│   │   │   └── thermal_cvd/           # CVD Specific GP and BO logic
-│   │   │       ├── __init__.py
-│   │   │       ├── bayesian_optimization.py
-│   │   │       ├── data_encoder.py    # Standard scaling & label encoding
-│   │   │       ├── gp_model.py
-│   │   │       └── optimizer.py       # End-to-end CVD BO Orchestrator
-│   │   ├── preprocessing/             # Preprocessing & Data cleaning
-│   │   │   ├── clean_data.py
-│   │   │   ├── normalization.py
-│   │   │   └── one_hot_encoding.py
-│   │   └── routes/                    # API Endpoints (FastAPI Routers)
-│   │       ├── dataset_routes.py      # Datasets upload and listing
-│   │       ├── experiment_routes.py
-│   │       ├── optimization_routes.py
-│   │       ├── prediction_routes.py
-│   │       ├── thermal_cvd_routes.py  # Thermal CVD BO core endpoints
-│   │       ├── upload_routes.py
-│   │       └── user_routes.py         # Login, signup, user settings
-│   ├── requirements.txt               # Backend dependencies
-│   ├── server.py                      # FastAPI App Entrypoint
-│   ├── verify_bo_alignment.py         # Alignment validation tests
-│   └── verify_setup.py                # Environment verification script
-│
+│   │   ├── auth.py                        # JWT cookies, session checks, user-agent parsing
+│   │   ├── config.py                      # Pydantic settings loaded from backend/.env
+│   │   ├── email_utils.py                 # Async SMTP email helpers (verification, reset, support)
+│   │   ├── database/
+│   │   │   ├── mongodb_config.py          # Motor async client, collection getters, indexes
+│   │   │   └── mongodb_models.py          # Pydantic schemas (datasets, activity log, etc.)
+│   │   ├── ml_models/
+│   │   │   └── thermal_cvd/
+│   │   │       ├── bayesian_optimization.py  # Expected Improvement acquisition engine
+│   │   │       ├── data_encoder.py        # Encoding, imputation, scaling, variable bounds
+│   │   │       ├── gp_model.py            # Scikit-learn Gaussian Process wrapper
+│   │   │       └── optimizer.py           # ThermalCVDOptimizer orchestrator
+│   │   ├── routes/
+│   │   │   ├── dataset_routes.py          # Dataset activation, summary, experiments, activity log
+│   │   │   ├── experiment_routes.py       # Experiment listing, creation, variable schemas
+│   │   │   ├── notification_routes.py     # User notifications CRUD
+│   │   │   ├── support_routes.py          # Contact / support form submission
+│   │   │   ├── template_routes.py         # Saved column-mapping import templates
+│   │   │   ├── thermal_cvd_routes.py      # GP & BO endpoints (/thermal-cvd/*)
+│   │   │   ├── upload_routes.py           # Parse, confirm, JSON upload, dashboard stats
+│   │   │   └── user_routes.py             # Auth, Google OAuth, password reset, sessions
+│   │   └── services/
+│   │       ├── alias_registry.py          # Column alias definitions
+│   │       └── matching_engine.py         # Auto-matching uploaded spreadsheet headers
+│   ├── .dockerignore
+│   ├── .env.example
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── server.py                          # FastAPI application entrypoint
+│   └── THERMAL_CVD_README.md
 ├── frontend/
-│   ├── public/                        # Static assets (images, templates)
-│   ├── src/                           # React Application
-│   │   ├── assets/
-│   │   ├── components/                # Global UI components
-│   │   │   ├── Navbar/
-│   │   │   │   └── index.jsx
-│   │   │   └── Sidebar/
-│   │   │       └── index.jsx
-│   │   ├── pages/                     # Routed pages
-│   │   │   ├── Dashboard/             # Main metrics, summary, actions
-│   │   │   ├── Datasets/              # Dataset manager
-│   │   │   ├── Experiments/           # Historical runs and form logs
-│   │   │   ├── Home/                  # Project lander
-│   │   │   ├── Login/                 # Authentication Pages
-│   │   │   ├── Models/                # Model parameter configurations
-│   │   │   ├── Optimization/          # Active Learning loop tracker
-│   │   │   ├── Results/               # Output visualization page
-│   │   │   ├── Settings/              # User preferences
-│   │   │   ├── Signup/                # New account generation
-│   │   │   ├── Upload/                # Dataset Upload center
-│   │   │   ├── Variables/             # Variable range editor
-│   │   │   └── VerifyEmail/           # Email validation handler
-│   │   ├── services/                  # Backend API clients
-│   │   │   ├── api.js                 # Axios API configurations
-│   │   │   └── firebase.js
-│   │   ├── styles/                    # Global TailwindCSS Styles
-│   │   │   └── index.css
-│   │   ├── App.jsx                    # Routing & App Layout wrapper
-│   │   └── main.jsx                   # React bootloader
-│   ├── package.json                   # Frontend dependencies
-│   ├── tailwind.config.js             # Styling configuration
-│   └── vite.config.js                 # Vite bundler parameters
-│
-├── FRONTEND_INTEGRATION_GUIDE.md      # API contracts & frontend schema
-├── IMPLEMENTATION_CHECKLIST.md         # Active development tracker
-└── README.md                          # Project Documentation
+│   ├── public/                            # Static images & logos
+│   ├── src/
+│   │   ├── App.jsx                        # Router & protected route layout
+│   │   ├── main.jsx                       # App bootstrap & ErrorBoundary
+│   │   ├── config/api.js                  # API base URL resolution
+│   │   ├── services/api.js                # Fetch client with automatic token refresh
+│   │   ├── utils/
+│   │   │   ├── auth.js                    # Local user state & logout helpers
+│   │   │   └── excelExport.js             # Workbook export helper
+│   │   ├── components/                    # Header, Sidebar, Footer, OptimizationReport, auth UI
+│   │   └── pages/                         # Home, Dashboard, Datasets, Upload, Experiments,
+│   │                                      # Variables, Optimization, Results, Models, Docs,
+│   │                                      # Settings, Support, Login, Signup, VerifyEmail, ResetPassword
+│   ├── .env.example
+│   ├── index.html
+│   ├── package.json
+│   ├── tailwind.config.js
+│   └── vite.config.js
+├── tests/
+│   └── test_user_email_isolation.py       # Cross-user email privacy check
+├── WS2_ThermalCVD_BlankCells_17points.xlsx  # Default startup sample dataset
+└── README.md
 ```
 
 ---
 
-## 🛠️ Technology Stack
+## Tech Stack
 
-| Component | Technology | Description |
-|---|---|---|
-| **Backend Framework** | [FastAPI](https://fastapi.tiangolo.com/) | High-performance Python async web server with OpenAPI support. |
-| **Database** | [MongoDB](https://www.mongodb.com/) / [Motor](https://motor.readthedocs.io/) | NoSQL database with async drivers for user, dataset, and run persistence. |
-| **Machine Learning** | [scikit-learn](https://scikit-learn.org/) | Gaussian Process Regression model and data preprocessing scaling. |
-| **Mathematical Comp.** | [numpy](https://numpy.org/) / [scipy](https://scipy.org/) | Matrix computations and acquisition function optimization (L-BFGS-B). |
-| **Data Manipulation** | [pandas](https://pandas.pydata.org/) | Ingestion, processing, cleaning, and exporting of experimental data sheets. |
-| **Frontend Library** | [React.js](https://reactjs.org/) (Vite) | Lightning-fast component library bundled via Vite. |
-| **Styling** | [TailwindCSS](https://tailwindcss.com/) | Utility-first responsive CSS styling framework. |
+| Layer | Technologies |
+|---|---|
+| **Backend** | Python 3.11+, FastAPI, Uvicorn, Pydantic v2, `bcrypt`, `python-jose` |
+| **Database** | MongoDB + Motor (`AsyncIOMotorClient`) |
+| **ML / Optimization** | `scikit-learn` (GaussianProcessRegressor, StandardScaler, SimpleImputer), `scipy` (Latin Hypercube Sampling, normal CDF/PDF), `pandas`, `numpy`, `openpyxl` |
+| **Frontend** | React 18, Vite, React Router v6, Tailwind CSS, `plotly.js` / `react-plotly.js`, `recharts`, `exceljs`, `xlsx`, `jspdf`, `html2canvas`, `@react-oauth/google` |
 
 ---
 
-## 🔄 Active Learning Workflow
+## Prerequisites
 
-The platform operates on a closed-loop **Active Learning / Bayesian Optimization** flow:
-
-1. **Upload Dataset:** The researcher uploads an Excel file (`.xlsx`) containing at least 5 baseline growth experiments with columns: `GTE`, `GTI`, `FRA`, `Pressure`, and `PL FWHM`.
-2. **Model Training:** FastAPI backend encodes the categorical constants and trains a **Gaussian Process (GP)** surrogate model to map the input parameters to `PL FWHM`.
-3. **Optimizing Search Space:** The backend generates 5,000 randomized candidates inside the bounded search space:
-   * **Growth Temperature Exterior (GTE):** 500°C to 1100°C
-   * **Growth Time Interior (GTI):** 5 to 60 minutes
-   * **Ar Flow Rate (FRA):** 0 to 600 sccm
-   * **Chamber Pressure:** 1 to 760 Torr
-4. **Acquisition Function (Expected Improvement):** The GP computes the predicted mean and standard deviation for all candidate points. Expected Improvement (EI) evaluates which point offers the best potential reduction in PL FWHM.
-5. **Lab Suggestion:** The top 5 recommendations with the highest EI are displayed to the researcher.
-6. **Iteration:** The researcher runs the recommended experiment in the CVD furnace, enters the resulting PL FWHM, and uploads it to retrain the GP model, updating the surrogate landscape.
+- **Python** 3.10+ (3.11 recommended)
+- **Node.js** 18+ and `npm`
+- **MongoDB** (local instance or MongoDB Atlas URI)
 
 ---
 
-## 🔌 API Documentation
+## Local Setup & Running
 
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/thermal-cvd/train` | Upload Excel database, execute label-encoding and fit StandardScalers. |
-| `POST` | `/thermal-cvd/generate-search-space` | Create candidate points grid inside variable bounds (default: 5,000 points). |
-| `POST` | `/thermal-cvd/fit-gp` | Fit/update Gaussian Process Regression model. |
-| `GET` | `/thermal-cvd/gp-slice` | Fetch 1D surrogate slices (mean + variance) for interactive visualization. |
-| `GET` | `/thermal-cvd/acquisition` | Fetch 1D acquisition function (EI) curves per variable. |
-| `POST` | `/thermal-cvd/suggest` | Calculate and retrieve top N recommended synthesis recipes. |
-| `POST` | `/thermal-cvd/predict` | Predict expected PL FWHM + uncertainty for user-defined variables. |
-| `POST` | `/thermal-cvd/add-experiments` | Append new experiment rows to the training set and auto-retrain the GP model. |
-| `POST` | `/thermal-cvd/update-constant` | Update fixed categorical constants (e.g., changing substrate or precursors). |
-| `GET` | `/thermal-cvd/export` | Download a complete Excel log of runs, suggestions, and convergence stats. |
-| `GET` | `/thermal-cvd/encoding-info` | Fetch raw encoding mapping parameters and active bounds. |
-
----
-
-## 🚀 Installation & Setup
-
-### Prerequisites
-* **Python 3.10+**
-* **Node.js 18+**
-* **MongoDB** (running locally on port `27017` or via MongoDB Atlas connection string)
-
-### 1. Clone & Environment setup
+### 1. Clone the repository
 ```bash
-git clone https://github.com/Khushboo-3107djjk/quantum-materials-ai.git
+git clone https://github.com/gopalan-rajaraman/quantum-materials-ai.git
 cd quantum-materials-ai
 ```
 
-### 2. Backend Setup
-Create a Python virtual environment, activate it, and install all required libraries:
+### 2. Backend setup
 ```bash
-# Create and activate environment
 python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+# Linux / macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
 
-# Install requirements
-cd backend
-pip install -r requirements.txt
+pip install -r backend/requirements.txt
 ```
 
-Create a `.env` file in the `backend/` directory:
-```env
-MONGODB_URL=mongodb://localhost:27017
-DATABASE_NAME=bo_loop_db
-```
-
-Start the FastAPI application server:
+Create `backend/.env` from [`backend/.env.example`](backend/.env.example) and fill in your credentials, then start the API from inside `backend/`:
 ```bash
-python server.py
-# Server will run on: http://localhost:8000
-# OpenAPI Swagger UI available at: http://localhost:8000/docs
+cd backend
+uvicorn server:app --host 127.0.0.1 --port 8000 --reload
 ```
+- API root: `http://127.0.0.1:8000`
+- Health check: `http://127.0.0.1:8000/health`
+- Interactive Swagger docs: `http://127.0.0.1:8000/docs`
 
-### 3. Frontend Setup
-Open a new terminal window:
+### 3. Frontend setup
+In a separate terminal:
 ```bash
 cd frontend
 npm install
+```
+Create `frontend/.env` from [`frontend/.env.example`](frontend/.env.example), then run:
+```bash
 npm run dev
-# App will run on: http://localhost:5173
+```
+- App URL: `http://localhost:5173`
+
+To build for production:
+```bash
+npm run build
 ```
 
 ---
 
-## 🧪 Verification & Testing
+## Environment Variables
 
-To verify the mathematical alignment of the backend's Gaussian Process model and Expected Improvement calculation against the original Google Colab reference notebook, run the alignment verification script:
+### Backend (`backend/.env` — see [`backend/.env.example`](backend/.env.example))
+| Variable | Purpose |
+|---|---|
+| `ENV` | `development` or `production` |
+| `VERSION` | API version string (default `1.0.0`) |
+| `JWT_SECRET_KEY` | Secret key used to sign JWT access/refresh cookies |
+| `JWT_ALGORITHM` | JWT algorithm (default `HS256`) |
+| `MONGODB_URL` | MongoDB connection string |
+| `DATABASE_NAME` | Target MongoDB database name (default `bo_loop_db`) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | SMTP credentials for verification, password reset, and support emails |
+| `FROM_NAME`, `FROM_EMAIL` | Sender identity for outgoing emails |
+| `FRONTEND_URL` | Allowed frontend origin (e.g., `http://localhost:5173`) |
+| `BACKEND_URL` | Public backend URL (default `http://localhost:8000`) |
+| `ALLOWED_ORIGINS` | Optional comma-separated extra CORS origins |
+| `GOOGLE_CLIENT_ID` | Google OAuth 2.0 Client ID |
 
+### Frontend (`frontend/.env` — see [`frontend/.env.example`](frontend/.env.example))
+| Variable | Purpose |
+|---|---|
+| `VITE_API_URL` | Backend API base URL (default `http://localhost:8000`) |
+| `VITE_GOOGLE_CLIENT_ID` | Google OAuth 2.0 Client ID |
+
+---
+
+## API Overview
+
+| Group | Key Endpoints |
+|---|---|
+| **Health** | `GET /`, `GET /health`, `GET /ready` |
+| **Auth & Users** | `POST /api/users/register`, `POST /api/users/login`, `POST /api/users/google-login`, `POST /api/users/refresh`, `POST /api/users/logout`, `GET /api/users/me`, `GET /api/users/sessions`, `DELETE /api/users/sessions/{jti}`, `POST /api/users/forgot-password`, `POST /api/users/reset-password`, `POST /api/users/verify-email` |
+| **Datasets & Upload** | `GET /api/datasets/dashboard-stats`, `GET /api/datasets/list`, `POST /api/datasets/upload/parse`, `POST /api/datasets/upload/confirm`, `POST /api/datasets/upload-json`, `POST /api/datasets/{dataset_id}/activate`, `POST /api/datasets/{dataset_id}/lock`, `POST /api/datasets/{dataset_id}/unlock`, `GET /api/datasets/{dataset_id}`, `DELETE /api/datasets/{dataset_id}` |
+| **Thermal CVD ML & BO** | `GET /thermal-cvd/info`, `GET /thermal-cvd/constants`, `POST /thermal-cvd/constants/batch`, `POST /thermal-cvd/predict`, `POST /thermal-cvd/suggest`, `POST /thermal-cvd/optimize`, `POST /thermal-cvd/simulate-run`, `POST /thermal-cvd/submit-experiment`, `GET /thermal-cvd/plot-data`, `POST /thermal-cvd/surface-data`, `GET /thermal-cvd/timeline`, `GET /thermal-cvd/bo-progress`, `GET /thermal-cvd/results`, `POST /thermal-cvd/reload` |
+| **Experiments / Templates / Other** | `/api/experiments/*`, `/api/datasets/import-templates`, `/api/notifications/*`, `POST /api/support/contact` |
+
+---
+
+## Docker
+
+The backend includes [`backend/Dockerfile`](backend/Dockerfile) configured for `uvicorn` on `${PORT:-8080}`:
 ```bash
 cd backend
-python verify_bo_alignment.py
+docker build -t quantum-materials-api .
+docker run -p 8080:8080 --env-file .env quantum-materials-api
 ```
 
-The script runs 6 automated test scenarios, asserting that:
-1. Data encoder maps categoricals precisely.
-2. Imputer fills missing variables with matching statistics.
-3. Feature matrix order is correctly set as `[cat_enc × 8, vars × 4]`.
-4. GP mean predictions align within tolerance.
-5. GP standard deviations match the reference predictions.
-6. Expected Improvement calculations return identical candidate choices.
+---
+
+## Testing
+
+- **Backend compilation check:**
+  ```bash
+  python -m compileall backend/app backend/server.py
+  ```
+- **Cross-user email isolation check** (with the backend running):
+  ```bash
+  python tests/test_user_email_isolation.py
+  ```
+- **Frontend production build:**
+  ```bash
+  cd frontend && npm run build
+  ```
