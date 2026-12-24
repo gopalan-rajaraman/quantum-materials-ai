@@ -3,7 +3,7 @@ MongoDB-based routes for dataset management.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, File, UploadFile
-from typing import List, Dict, Any, Optional
+from typing import Dict, Any, Optional
 from datetime import datetime
 import pandas as pd
 import io
@@ -16,7 +16,6 @@ from app.database.mongodb_config import (
     get_dataset_events_collection,
     get_activity_log_collection
 )
-from app.database.mongodb_models import DatasetModel, ActivityLogModel
 from app.auth import get_current_user
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
@@ -26,74 +25,6 @@ router = APIRouter(prefix="/api/datasets", tags=["datasets"])
 # IMPORTANT: Static GET routes MUST come BEFORE /{dataset_id}
 # to prevent FastAPI from matching them as a dataset_id parameter.
 # ──────────────────────────────────────────────────────
-
-@router.get("/list")
-async def list_datasets(current_user: dict = Depends(get_current_user)):
-    """Get all datasets for a user."""
-    collection = get_datasets_collection()
-    
-    query = {"user_id": ObjectId(current_user["_id"])}
-    
-    cursor = collection.find(query).sort("created_at", -1)
-    datasets = []
-    async for doc in cursor:
-        doc["_id"] = str(doc["_id"])
-        if "user_id" in doc:
-            doc["user_id"] = str(doc["user_id"])
-        datasets.append(doc)
-    
-    return {"datasets": datasets}
-
-
-@router.get("/dashboard-stats")
-async def get_dashboard_stats(current_user: dict = Depends(get_current_user)):
-    """Get dashboard statistics for the current user."""
-    datasets_collection = get_datasets_collection()
-    
-    user_filter = {"user_id": ObjectId(current_user["_id"])}
-    
-    total_datasets = await datasets_collection.count_documents(user_filter)
-    locked_datasets = await datasets_collection.count_documents({**user_filter, "status": "locked"})
-    in_progress_datasets = await datasets_collection.count_documents({**user_filter, "status": "in_progress"})
-    unlocked_datasets = total_datasets - locked_datasets - in_progress_datasets
-    
-    # Compute total experiments (sum of total_experiments across all datasets)
-    total_experiments = 0
-    n_training_samples = 0
-    cursor = datasets_collection.find(user_filter)
-    async for doc in cursor:
-        total_experiments += doc.get("total_experiments", 0)
-        data = doc.get("data", [])
-        n_training_samples += len(data) if isinstance(data, list) else 0
-    
-    # Get activity log
-    activities_collection = get_activity_log_collection()
-    log_cursor = activities_collection.find({"user_id": ObjectId(current_user["_id"])}).sort("timestamp", -1).limit(8)
-    activity_log = []
-    async for doc in log_cursor:
-        doc["_id"] = str(doc["_id"])
-        if "user_id" in doc and doc["user_id"]:
-            doc["user_id"] = str(doc["user_id"])
-        activity_log.append(doc)
-    
-    # Variable summary for the dashboard donut chart
-    variable_summary_data = [
-        {"name": "Numerical", "value": 7, "color": "#5D3EBC", "percentage": "58%"},
-        {"name": "Categorical", "value": 3, "color": "#3B82F6", "percentage": "25%"},
-        {"name": "Constants", "value": 2, "color": "#10B981", "percentage": "17%"},
-    ]
-    
-    return {
-        "total_datasets": total_datasets,
-        "locked_datasets": locked_datasets,
-        "in_progress_datasets": in_progress_datasets,
-        "unlocked_datasets": unlocked_datasets,
-        "active_experiments": total_experiments,
-        "n_training_samples": n_training_samples,
-        "activity_log": activity_log,
-        "variable_summary_data": variable_summary_data,
-    }
-
 
 @router.get("/activity-log")
 async def get_activity_log(limit: int = 20, current_user: dict = Depends(get_current_user)):
@@ -206,25 +137,6 @@ async def get_dataset_experiments(
 # ──────────────────────────────────────────────────────
 
 
-@router.get("/{dataset_id}")
-async def get_dataset(dataset_id: str, current_user: dict = Depends(get_current_user)):
-    """Get a specific dataset by ID."""
-    collection = get_datasets_collection()
-    
-    try:
-        doc = await collection.find_one({"_id": ObjectId(dataset_id), "user_id": ObjectId(current_user["_id"])})
-        if not doc:
-            raise HTTPException(status_code=404, detail="Dataset not found or access denied")
-        
-        doc["_id"] = str(doc["_id"])
-        if "user_id" in doc:
-            doc["user_id"] = str(doc["user_id"])
-        
-        return doc
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
 @router.post("/create")
 async def create_dataset(dataset_data: Dict[str, Any], current_user: dict = Depends(get_current_user)):
     """Create a new dataset."""
@@ -307,24 +219,6 @@ async def update_dataset(dataset_id: str, dataset_data: Dict[str, Any], current_
             raise HTTPException(status_code=404, detail="Dataset not found or access denied")
         
         return {"message": "Dataset updated successfully"}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-@router.delete("/{dataset_id}")
-async def delete_dataset(dataset_id: str, current_user: dict = Depends(get_current_user)):
-    """Delete a dataset."""
-    collection = get_datasets_collection()
-    
-    try:
-        result = await collection.delete_one({"_id": ObjectId(dataset_id), "user_id": ObjectId(current_user["_id"])})
-        
-        if result.deleted_count == 0:
-            raise HTTPException(status_code=404, detail="Dataset not found or access denied")
-        
-        await log_activity("Dataset Deleted", f"Dataset {dataset_id} deleted", "bg-red-500", user_id=current_user["_id"])
-        
-        return {"message": "Dataset deleted successfully"}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -417,48 +311,6 @@ async def upload_dataset(files: list[UploadFile] = File(...), current_user: dict
         
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}")
-
-
-@router.post("/{dataset_id}/lock")
-async def lock_dataset(dataset_id: str, current_user: dict = Depends(get_current_user)):
-    """Lock a dataset to prevent modifications."""
-    collection = get_datasets_collection()
-    
-    try:
-        result = await collection.update_one(
-            {"_id": ObjectId(dataset_id), "user_id": ObjectId(current_user["_id"])},
-            {"$set": {"status": "locked", "updated_at": datetime.utcnow().isoformat()}}
-        )
-        
-        if result.matched_count == 0:
-            raise HTTPException(status_code=404, detail="Dataset not found or access denied")
-        
-        await log_activity("Dataset Locked", f"Dataset {dataset_id} locked", "bg-orange-500", user_id=current_user["_id"])
-        
-        return {"message": "Dataset locked successfully"}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-@router.post("/{dataset_id}/unlock")
-async def unlock_dataset(dataset_id: str, current_user: dict = Depends(get_current_user)):
-    """Unlock a dataset to allow modifications."""
-    collection = get_datasets_collection()
-    
-    try:
-        result = await collection.update_one(
-            {"_id": ObjectId(dataset_id), "user_id": ObjectId(current_user["_id"])},
-            {"$set": {"status": "unlocked", "updated_at": datetime.utcnow().isoformat()}}
-        )
-        
-        if result.matched_count == 0:
-            raise HTTPException(status_code=404, detail="Dataset not found or access denied")
-        
-        await log_activity("Dataset Unlocked", f"Dataset {dataset_id} unlocked", "bg-green-500", user_id=current_user["_id"])
-        
-        return {"message": "Dataset unlocked successfully"}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
 
 
 async def log_activity(title: str, description: str, color: str = "bg-cyan-500", user_id: Optional[str] = None):
